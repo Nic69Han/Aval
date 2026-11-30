@@ -61,3 +61,9 @@ of the mutated function fails.
 - **`W101` fields.** `clause` is the normalised source text of the clause (as `violated` in `T200`) and is
   present for both reasons.
 - **`--allow-weak`.** `W100`/`W101` are still printed; the exit code is 0 when the lock is written.
+- **Duplicates.** Mutants are deduplicated by the source text of the mutated function; a duplicate is
+  generated once and counted once.
+- **Naming.** `W100`/`W101`/`W102` name the function whose spec is measured (`fn`), also when the oracle
+  is the reference.
+- **Failing self-test.** Any `T` diagnostic (including `T210`) means the body fails its self-test.
+- **Unmeasured lock lines** carry no `weak` token.

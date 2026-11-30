@@ -17,7 +17,7 @@
 
 #### Scenario: STR-004 Spec clauses are never mutated
 - **WHEN** a function's `ensures` and its oracle contain operators that the mutation operators target
-- **THEN** no reported mutant changes a spec clause, the oracle, or a helper reachable from the spec
+- **THEN** no reported mutant changes a spec clause or a helper reachable from the spec, and the oracle is mutated only when it is the reference implementation
 
 #### Scenario: STR-005 Ill-typed mutants are discarded
 - **WHEN** an operator produces a mutant that `aval check` rejects
