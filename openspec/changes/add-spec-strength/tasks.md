@@ -13,5 +13,5 @@
 - [ ] 3.3 Add `W100`/`W101` and the commands to `aval skill print`, within the token budget
 
 ## 4. Tests and docs
-- [ ] 4.1 Conformance tests for STR-001 to STR-010 and LCK-015 to LCK-017, CLI-008
+- [ ] 4.1 Conformance tests for STR-001 to STR-012 and LCK-015 to LCK-018, CLI-008
 - [ ] 4.2 Update the language reference (§7, §11, §13)

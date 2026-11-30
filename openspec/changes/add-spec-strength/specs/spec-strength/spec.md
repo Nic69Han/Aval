@@ -8,7 +8,7 @@
 - **THEN** no `W100` is reported for it and the exit code is 0
 
 #### Scenario: STR-002 Weak spec is reported
-- **WHEN** a function `add(a: Int, b: Int) -> Int` has only `ensures result == result` and body `a + b`
+- **WHEN** a function `add(a: Int, b: Int) -> Int` has `requires a >= 0 and a < 1000 and b >= 0 and b < 1000`, only `ensures result == result`, and body `a + b`
 - **THEN** `W100` is reported for `add` with a `score` below 0.8 and at least one entry in `survivors`
 
 #### Scenario: STR-003 Survivors name the operator and position
@@ -45,3 +45,14 @@
 #### Scenario: STR-010 Constraining ensures passes the probe
 - **WHEN** a function `double(x: Int) -> Int` has `ensures result == x * 2`
 - **THEN** no `W101` is reported for it
+
+### Requirement: Reference implementation for measurement
+Strength SHALL be measured against the `oracle` when the function has one, otherwise against the body when its self-test passes; when neither is available, `aval spec strength` SHALL report `W102` with `reason` `no_oracle_and_failing_body` and evaluate no mutant for that function.
+
+#### Scenario: STR-011 Failing body without oracle
+- **WHEN** a function has no oracle and its body faults on generated inputs
+- **THEN** `W102` is reported for it, and neither `W100` nor the `accepts_any` form of `W101` is reported for it
+
+#### Scenario: STR-012 Oracle as reference
+- **WHEN** a function has a correct oracle and a stub body that fails its self-test
+- **THEN** strength is measured on the oracle and `W102` is not reported

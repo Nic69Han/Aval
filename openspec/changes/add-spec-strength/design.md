@@ -38,3 +38,26 @@ of the mutated function fails.
 - Run time grows with mutants x cases; the budget caps it and `--cases` lowers it.
 - Equivalent mutants lower scores of strong specs; the threshold (0.8) and the survivor list let a human
   judge. The threshold will be revisited with data from the E2 protocol.
+
+## Decisions after the test author's questions
+
+- **Reference implementation.** A spec is usually locked before the body exists, so mutation needs a
+  reference: the `oracle` when there is one, otherwise the body if its self-test passes. When neither is
+  available (no oracle and the body fails its self-test or is missing), strength is not measured and
+  `W102 strength not measured` is reported with `reason` (`no_oracle_and_failing_body`). The lock gate
+  applies only to measured functions, so a stub body never blocks locking. The `no_result` part of `W101`
+  is static and always runs; the `accepts_any` probe uses the same reference as the mutation score.
+- **Mutating the oracle.** When the reference is the oracle, the oracle's body is mutated and compared
+  against the spec clauses only (not against itself).
+- **Output.** `aval spec strength` prints diagnostics only (no score lines for functions without
+  warnings). Exit code 0 when only `W` codes are printed.
+- **Survivor fields.** `at` is the position of the mutated token (operator, literal, method name, `if`
+  keyword, or the start of the returned expression for the default-value operator); `mutant` is the source
+  text of the smallest enclosing mutated expression.
+- **No-op mutants are never generated**: `c` to `0` is skipped when `c` is `0`, and the default-value
+  operator is skipped when the returned expression is already that literal.
+- **Shared helpers.** A private helper reachable from the spec is never mutated, even if the body also
+  calls it.
+- **`W101` fields.** `clause` is the normalised source text of the clause (as `violated` in `T200`) and is
+  present for both reasons.
+- **`--allow-weak`.** `W100`/`W101` are still printed; the exit code is 0 when the lock is written.
