@@ -109,6 +109,12 @@ pure. Spec clauses must be pure.
 Humans run `aval spec lock FILE`, which records a hash of each `pub` signature + spec in `aval.lock`.
 The hash also covers helpers called from `requires`/`ensures` and the oracle. Never edit `aval.lock` or
 weaken a locked spec: `E900` means you changed it; restore it and fix the body.
+`aval spec strength FILE [--cases N] [--seed S]` measures a spec before it is locked: it mutates the
+oracle (if it meets the spec; else the body, if its self-test passes) and reports the share of mutants
+the self-test rejects.
+`aval spec lock` refuses a measured `pub` fn (no `W102`) with `W100`/`W101` unless `--allow-weak` (its lock line then ends
+with `weak`). Make each `ensures` pin down `result` and kill the listed survivors.
+An oracle alone is not enough: add `ensures` or `examples` that constrain it.
 
 ## Grammar (EBNF, NL = newline)
 
@@ -164,6 +170,9 @@ Shape: `{"code":"E301","at":[line,col],"fn":"f","msg":"...", ...fields}`.
 | E511 | `pub` fn without cost | |
 | E900 | locked spec modified | |
 | W210 | `==` on Float in ensures | |
+| W100 | weak spec: under 80% of mutants rejected | score, killed, total, equivalent, survivors (op, at, mutant) |
+| W101 | ensures does not constrain result | reason (no_result/accepts_any), clause |
+| W102 | strength not measured (oracle absent or failing, body failing) | reason |
 | W901 | `pub` fn not in aval.lock | |
 | T100 | example failed | input, expected, got |
 | T200 | ensures violated (shrunk) | violated, counterexample, got |

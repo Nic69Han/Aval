@@ -233,6 +233,8 @@ the agent that writes the body cannot weaken it to make its code pass.
 - **S4.** An `oracle` (naive reference implementation with the same signature) is compared with the body
   on the same inputs (`T600`).
 - **S5.** Every failure is shrunk to a minimal counterexample and emitted as compact JSON (§11).
+- **S6.** `aval spec strength FILE [--cases N] [--seed S]` measures how much each spec constrains
+  (§7.2); `aval spec lock` refuses weak specs unless the human passes `--allow-weak` (§7.1).
 - `result` is only valid inside `ensures` (`E106` elsewhere). `requires` and `ensures` must be `Bool`
   (`E301`).
 
@@ -250,9 +252,54 @@ Usage rule: a property that does not depend on the implementation beats an examp
 - `aval check` recomputes every hash. A locked function whose hash differs raises `E900`. A `pub`
   function absent from the lock raises warning `W901 spec not locked`. A lock entry whose function no
   longer exists (deleted or renamed) raises `E900` with `reason: "missing"`.
+- Before writing, `aval spec lock` measures the strength of every `pub` function (§7.2). If one has
+  `W100` or `W101`, it prints the diagnostics, writes nothing and exits with code 1. With
+  `--allow-weak` it still prints them, writes the lock and exits with code 0; the lines of those
+  functions end with the token ` weak` (`file.aval:module.fn sha256:<hex> weak`). `weak` entries are
+  checked like the others (`E900`). `W102` (strength not measured) is printed but never blocks, and the
+  line carries no `weak` token. Lock files without the token stay valid.
 - Human approval = a reviewed commit that modifies `aval.lock`. The repository protects `aval.lock` with
   `CODEOWNERS` (human maintainers only) and branch protection, so an agent cannot approve its own spec.
   Signed commits are recommended.
+
+### 7.2 Spec strength (`aval spec strength`)
+
+A locked spec can still be weak from the start. `aval spec strength FILE [--cases N] [--seed S]` checks
+the file like `aval check` (any error: printed, nothing measured, exit code 1), then, for every function
+with an `ensures`, `examples` or `oracle` clause, prints only `W100`, `W101` and `W102` diagnostics
+(exit code 0).
+
+- **Reference implementation.** A reference must itself pass the check it is measured with. The
+  `oracle` is the reference when it satisfies the spec clauses on the generated inputs with no `T`
+  diagnostic (faults included); its body is then mutated and checked against the spec clauses only,
+  not against itself. Otherwise the function body is the reference when its self-test passes. When
+  neither is eligible, `W102 strength not measured` is reported with
+  `reason: "no_oracle_and_failing_body"` and no mutant is evaluated.
+- **Mutants.** Only the reference and the private helpers its body calls are mutated; spec clauses and
+  other helpers reachable from `requires`/`ensures`/`examples` never are, and the spec is always evaluated
+  on the unmutated program. Operators, in source order: `+`↔`-`,
+  `*`→`/`, `/`→`*`, `%`→`*` (`op: "arithmetic"`); `<`↔`<=`, `>`↔`>=`, `==`↔`!=` (`comparison`);
+  `and`↔`or` (`boolean`); removal of `not` (`remove_not`); integer literal `c` to `c+1` and to `0`
+  (`literal`); `a..b`↔`a..=b` (`range`); `if` branch swap (`swap_branches`); `min`↔`max`,
+  `take`↔`skip`, `starts_with`↔`ends_with` (`method`); the returned expression replaced by `0`, `0.0`,
+  `false`, `""` or `[]` according to the return type (`default_value`). No-op mutants are not generated,
+  duplicates (same mutated source) count once, and mutants rejected by `aval check` are discarded.
+  At most 50 mutants per function are evaluated (a sample chosen by the seed when more exist).
+- **Score.** Each mutant is judged on the inputs and checks of the function's self-test (200 generated cases by default, `--cases`, same
+  step and memory budgets as `aval test`). A mutant is killed when the self-test reports any `T`
+  diagnostic (a step-limit fault included). `score = killed / total`; `W100 weak spec` when
+  `score < 0.8`, with fields `score`, `killed`, `total`, `equivalent` and up to five `survivors`, each with `op`, `at`
+  (position of the mutated token: operator, literal, method name, `if` keyword, or start of the
+  returned expression) and `mutant` (source text of the smallest enclosing mutated expression).
+  A mutant that returns the reference's result on every example and generated input is counted in the
+  field `equivalent` and left out of `total`; there is no `W100` when `total` is 0.
+- **Result probe (`W101`).** An `ensures` that never mentions `result` gets `W101` with
+  `reason: "no_result"` (static, also for unmeasured functions). On up to 100 generated valid inputs,
+  the reference's result is replaced by up to 8 perturbations (a generated value; for numbers `r+1`,
+  `r-1`, `0`; for lists `[]`, reversed, first element dropped; for `Bool` its negation; for `String`
+  `""` and `r + "x"`); a clause that holds for every perturbation of every input gets `W101` with
+  `reason: "accepts_any"`. Both carry the clause text in `clause`.
+- Same file and seed give the same mutants, sample and output.
 
 ## 8. Effects, allocation, cost and latency
 
@@ -406,7 +453,9 @@ Every diagnostic is a **one-line JSON object**, stable across versions: `E` code
 | `E510` | Missing spec | `pub` function without `ensures` nor `examples` |
 | `E511` | Missing cost | `pub` function without `cost` |
 | `E900` | Spec | Spec block modified without human approval |
-| `W100` | Weak spec | Too many surviving mutants |
+| `W100` | Weak spec | Fewer than 80% of mutants rejected by the self-test (`aval spec strength`, §7.2); fields `score`, `killed`, `total`, `equivalent`, `survivors` |
+| `W101` | Unconstrained result | An `ensures` never mentions `result` or accepts any perturbed result; fields `reason` (`no_result`/`accepts_any`), `clause` |
+| `W102` | Strength not measured | No eligible reference: the oracle is absent or fails the spec, and the body fails its self-test; field `reason` |
 | `W210` | Float equality | `==` on `Float` in `ensures`; use `approx` |
 | `W430` | Reuse defeated | `alloc reuse(x)` argument not uniquely owned at a call site |
 | `W901` | Unlocked spec | `pub` function absent from `aval.lock` |
@@ -447,6 +496,8 @@ generation, and the agent never sees a Rust error.
 - `aval check` runs steps 1–5 without calling `rustc`: the agent's fast loop.
 - `aval test` runs the self-test (examples, properties, oracle; memory and cost later) on the reference
   interpreter.
+- `aval spec strength` measures each spec by mutation and result perturbation (§7.2); `aval spec lock`
+  (humans) writes `aval.lock`.
 - `aval build` runs the whole chain (after the MVP).
 - `aval fix` applies certain corrections proposed by diagnostics (after the MVP).
 - `aval skill print` prints the compact language reference embedded in the binary, so it can never
@@ -464,9 +515,12 @@ fastest path to evaluating how well models write Aval:
   and `enum`, `match` with exhaustiveness, effects (`E420`, `E421`), spec rules (`E510`, `E511`, `E106`),
   spec lock (`E900`, `W901`), interpreter, `aval test` with examples (`T100`), property testing with
   shrinking (`T200`), oracle (`T600`), runtime faults (`T700`), JSON diagnostics, `aval skill print`.
+- Added by change `add-spec-strength`: `aval spec strength` with mutation score (`W100`), result probe
+  (`W101`) and unmeasured specs (`W102`); strength gate of `aval spec lock` with `--allow-weak` and the
+  `weak` lock token.
 - Parsed and checked for well-formedness only: `alloc`, `cost`, `latency`, `par` (executed sequentially).
 - Out (follow-up changes): `resource`/`using` linearity (`E410`), `Image`/`Tensor` and dimension
-  checking, `Set`/`Map`/`Queue`/`Arena`, multi-file modules, `T300`/`T400`/`T500`, `W100` mutation,
+  checking, `Set`/`Map`/`Queue`/`Arena`, multi-file modules, `T300`/`T400`/`T500`,
   GBNF export, Rust backend, `aval fix`, LSP.
 
 ## 14. Complete example

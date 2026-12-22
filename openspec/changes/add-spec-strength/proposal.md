@@ -20,3 +20,5 @@ outputs are tied to a meaningful spec. Aval needs to measure the strength of a s
 - Affected specs: new capability `spec-strength`; `spec-lock`; `cli`.
 - Affected code: `aval-eval` (mutation engine, probe), `aval-check` (lock format), `aval-cli`.
 - `aval.lock` gains an optional trailing `weak` token; existing lock files stay valid.
+- Existing workflows that lock a weak spec must now strengthen it or pass `--allow-weak`. The LCK-013
+  fixture was strengthened for this reason.

@@ -13,6 +13,9 @@ pub struct Options {
     pub seed: u64,
     /// Step budget for one input.
     pub max_steps: u64,
+    /// Stop at the first failure and skip shrinking (the diagnostics are still emitted, with
+    /// unshrunk inputs). Used by `aval spec strength`, which only needs pass or fail.
+    pub quick: bool,
 }
 
 impl Default for Options {
@@ -21,6 +24,7 @@ impl Default for Options {
             cases: 1000,
             seed: 0,
             max_steps: crate::interp::DEFAULT_STEP_LIMIT,
+            quick: false,
         }
     }
 }
@@ -63,6 +67,10 @@ struct Tracker {
 }
 
 impl Tracker {
+    fn failed(&self) -> bool {
+        self.fault.is_some() || self.ens.is_some() || self.orc.is_some()
+    }
+
     /// Keep the simplest failing input of each kind.
     fn record(&mut self, args: Vec<Value>, case: Case) {
         let w: u64 = args.iter().map(Value::weight).sum();
@@ -95,7 +103,7 @@ fn input_obj(f: &FnDecl, args: &[Value]) -> Json {
     Json::Object(m)
 }
 
-fn env_of(f: &FnDecl, args: &[Value]) -> Env {
+pub(crate) fn env_of(f: &FnDecl, args: &[Value]) -> Env {
     f.params
         .iter()
         .zip(args)
@@ -103,7 +111,7 @@ fn env_of(f: &FnDecl, args: &[Value]) -> Env {
         .collect()
 }
 
-fn requires_hold(it: &mut Interp, f: &FnDecl, env: &Env) -> bool {
+pub(crate) fn requires_hold(it: &mut Interp, f: &FnDecl, env: &Env) -> bool {
     for r in &f.requires {
         it.reset();
         match it.eval_in(&r.expr, env) {
@@ -114,20 +122,23 @@ fn requires_hold(it: &mut Interp, f: &FnDecl, env: &Env) -> bool {
     true
 }
 
-fn run_budgeted(it: &mut Interp, f: &FnDecl, args: &[Value], start: u64) -> Run {
+fn run_budgeted(it: &mut Interp, f: &FnDecl, imp: &str, args: &[Value], start: u64) -> Run {
     if it.total_steps() - start > budget(it) {
         return Run::Rejected;
     }
-    run_case(it, f, args)
+    run_case(it, f, imp, args)
 }
 
-fn run_case(it: &mut Interp, f: &FnDecl, args: &[Value]) -> Run {
+/// One generated input: `requires`, then the implementation `imp` (normally `f` itself; the
+/// oracle when `aval spec strength` measures a spec against it), `ensures` and, when `imp` is
+/// `f`, the oracle comparison.
+fn run_case(it: &mut Interp, f: &FnDecl, imp: &str, args: &[Value]) -> Run {
     let env = env_of(f, args);
     if !requires_hold(it, f, &env) {
         return Run::Rejected;
     }
     it.reset();
-    let got = match it.call_fn(&f.name, args.to_vec()) {
+    let got = match it.call_fn(imp, args.to_vec()) {
         Ok(v) => v,
         Err(fault) => {
             return Run::Done(Case {
@@ -155,7 +166,7 @@ fn run_case(it: &mut Interp, f: &FnDecl, args: &[Value]) -> Run {
             }
         }
     }
-    if let Some((g, _)) = &f.oracle {
+    if let Some((g, _)) = f.oracle.as_ref().filter(|_| imp == f.name) {
         it.reset();
         match it.call_fn(g, args.to_vec()) {
             Ok(o) => {
@@ -182,7 +193,44 @@ pub fn run_tests(module: &Module, info: &ModuleInfo, opts: &Options) -> Vec<Diag
             continue;
         };
         let tys: Vec<Ty> = sig.params.iter().map(|(_, t)| t.clone()).collect();
-        test_fn(&mut it, &gen, f, &tys, opts, &mut diags);
+        test_fn(&mut it, &gen, f, &f.name, &tys, opts, &mut diags);
+    }
+    diags
+}
+
+/// The self-test of the function `name` alone. With `imp`, that function is called in place of
+/// `name` (same parameters) and checked against the spec of `name` only, without its oracle.
+pub fn run_fn_test(
+    module: &Module,
+    info: &ModuleInfo,
+    name: &str,
+    imp: Option<&str>,
+    opts: &Options,
+) -> Vec<Diag> {
+    let mut diags = Vec::new();
+    let mut it = Interp::new(module, info);
+    it.set_max_steps(opts.max_steps);
+    let gen = Gen::new(info);
+    for (idx, item) in module.items.iter().enumerate() {
+        let ItemKind::Fn(f) = &item.kind else {
+            continue;
+        };
+        if f.name != name {
+            continue;
+        }
+        if let Some(sig) = info.sig_by_item.get(&idx) {
+            let tys: Vec<Ty> = sig.params.iter().map(|(_, t)| t.clone()).collect();
+            test_fn(
+                &mut it,
+                &gen,
+                f,
+                imp.unwrap_or(name),
+                &tys,
+                opts,
+                &mut diags,
+            );
+        }
+        break;
     }
     diags
 }
@@ -191,10 +239,12 @@ fn test_fn(
     it: &mut Interp,
     gen: &Gen,
     f: &FnDecl,
+    imp: &str,
     tys: &[Ty],
     opts: &Options,
     out: &mut Vec<Diag>,
 ) {
+    let uses_oracle = f.oracle.is_some() && imp == f.name;
     let (mut have100, mut have200, mut have700) = (false, false, false);
 
     // 1. examples
@@ -234,7 +284,7 @@ fn test_fn(
             }
         };
         it.reset();
-        match it.call_fn(&f.name, inputs.clone()) {
+        match it.call_fn(imp, inputs.clone()) {
             Err(fault) => {
                 if !have700 {
                     have700 = true;
@@ -281,7 +331,8 @@ fn test_fn(
     }
 
     // 2. generated inputs
-    if opts.cases == 0 || (f.ensures.is_empty() && f.oracle.is_none()) {
+    if opts.cases == 0 || (f.ensures.is_empty() && !uses_oracle) || (opts.quick && !out.is_empty())
+    {
         return;
     }
     let mut rng = Rng::from_name(opts.seed, &f.name);
@@ -290,7 +341,7 @@ fn test_fn(
     let gen_start = it.total_steps();
     let mut accepted_total = 0usize;
     for args in battery(gen, tys) {
-        if let Run::Done(case) = run_case(it, f, &args) {
+        if let Run::Done(case) = run_case(it, f, imp, &args) {
             accepted_total += 1;
             tr.record(args, case);
         }
@@ -298,7 +349,10 @@ fn test_fn(
     let mut accepted = 0usize;
     let mut attempts = 0usize;
     let mut budget_hit = false;
-    while accepted < random_cases && attempts < random_cases.saturating_mul(10) {
+    while accepted < random_cases
+        && attempts < random_cases.saturating_mul(10)
+        && !(opts.quick && tr.failed())
+    {
         if it.total_steps() - gen_start > budget(it) {
             budget_hit = true;
             break;
@@ -308,13 +362,16 @@ fn test_fn(
             .iter()
             .map(|t| gen.value(t, &mut rng, 0, false))
             .collect();
-        if let Run::Done(case) = run_case(it, f, &args) {
+        if let Run::Done(case) = run_case(it, f, imp, &args) {
             accepted += 1;
             accepted_total += 1;
             tr.record(args, case);
         }
     }
-    let vacuous = if tys.is_empty() {
+    let quick_fail = opts.quick && tr.failed();
+    let vacuous = if quick_fail {
+        false
+    } else if tys.is_empty() {
         accepted_total == 0
     } else {
         opts.cases >= 10 && accepted_total * 10 < opts.cases
@@ -345,18 +402,19 @@ fn test_fn(
 
     if let (Some(b), false) = (best_ens, have200) {
         let clause_idx: usize = b.detail.parse().unwrap_or(0);
-        let (args, cut) = shrink_args(gen, b.args, tys, &mut |a| match run_budgeted(
-            it,
-            f,
-            a,
-            shrink_start,
-        ) {
-            Run::Done(c) => {
-                c.fault.is_none() && c.ensures.as_ref().map(|e| e.0) == Some(clause_idx)
-            }
-            Run::Rejected => false,
-        });
-        if let Run::Done(c) = run_case(it, f, &args) {
+        let (args, cut) = shrink_or_keep(
+            gen,
+            b.args,
+            tys,
+            opts.quick,
+            &mut |a| match run_budgeted(it, f, imp, a, shrink_start) {
+                Run::Done(c) => {
+                    c.fault.is_none() && c.ensures.as_ref().map(|e| e.0) == Some(clause_idx)
+                }
+                Run::Rejected => false,
+            },
+        );
+        if let Run::Done(c) = run_case(it, f, imp, &args) {
             if let Some((_, got)) = c.ensures {
                 let cl = &f.ensures[clause_idx];
                 let mut d = Diag::new("T200", cl.expr.pos, "ensures violated")
@@ -372,16 +430,17 @@ fn test_fn(
         }
     }
     if let Some(b) = best_orc {
-        let (args, cut) = shrink_args(gen, b.args, tys, &mut |a| match run_budgeted(
-            it,
-            f,
-            a,
-            shrink_start,
-        ) {
-            Run::Done(c) => c.fault.is_none() && c.oracle.is_some(),
-            Run::Rejected => false,
-        });
-        if let Run::Done(c) = run_case(it, f, &args) {
+        let (args, cut) = shrink_or_keep(
+            gen,
+            b.args,
+            tys,
+            opts.quick,
+            &mut |a| match run_budgeted(it, f, imp, a, shrink_start) {
+                Run::Done(c) => c.fault.is_none() && c.oracle.is_some(),
+                Run::Rejected => false,
+            },
+        );
+        if let Run::Done(c) = run_case(it, f, imp, &args) {
             if let (Some((got, side)), Some((_, opos))) = (c.oracle, &f.oracle) {
                 let mut d = Diag::new("T600", *opos, "result differs from oracle")
                     .with_fn(&f.name)
@@ -403,15 +462,16 @@ fn test_fn(
     }
     if let (Some(b), false) = (best_fault, have700) {
         let fault = b.detail.clone();
-        let (args, cut) = shrink_args(gen, b.args, tys, &mut |a| match run_budgeted(
-            it,
-            f,
-            a,
-            shrink_start,
-        ) {
-            Run::Done(c) => c.fault.as_deref() == Some(fault.as_str()),
-            Run::Rejected => false,
-        });
+        let (args, cut) = shrink_or_keep(
+            gen,
+            b.args,
+            tys,
+            opts.quick,
+            &mut |a| match run_budgeted(it, f, imp, a, shrink_start) {
+                Run::Done(c) => c.fault.as_deref() == Some(fault.as_str()),
+                Run::Rejected => false,
+            },
+        );
         let mut d = Diag::new("T700", f.name_pos, format!("runtime fault: {}", fault))
             .with_fn(&f.name)
             .with("fault", fault)
@@ -423,8 +483,23 @@ fn test_fn(
     }
 }
 
+/// `shrink_args`, or the failing input unchanged in quick mode.
+fn shrink_or_keep(
+    gen: &Gen,
+    args: Vec<Value>,
+    tys: &[Ty],
+    quick: bool,
+    still_fails: &mut dyn FnMut(&[Value]) -> bool,
+) -> (Vec<Value>, bool) {
+    if quick {
+        (args, false)
+    } else {
+        shrink_args(gen, args, tys, still_fails)
+    }
+}
+
 /// Fixed edge-case battery: all-simplest, each parameter varied, and zipped edges.
-fn battery(gen: &Gen, tys: &[Ty]) -> Vec<Vec<Value>> {
+pub(crate) fn battery(gen: &Gen, tys: &[Ty]) -> Vec<Vec<Value>> {
     let edges: Vec<Vec<Value>> = tys.iter().map(|t| gen.edges(t)).collect();
     if edges.iter().any(|e| e.is_empty()) {
         return Vec::new();

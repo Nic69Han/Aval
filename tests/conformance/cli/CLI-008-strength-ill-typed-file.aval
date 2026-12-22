@@ -1,0 +1,14 @@
+# scenario: CLI-008
+# cmd: spec strength $FILE
+# exit: 1
+# expect: {"code":"E301","expected":"Int","found":"Float"}
+module t
+fn f() -> Int
+{
+  return 1.0
+}
+fn g(x: Int) -> Int
+  ensures result == result
+{
+  return x
+}

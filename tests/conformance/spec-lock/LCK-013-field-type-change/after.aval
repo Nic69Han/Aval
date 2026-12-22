@@ -5,7 +5,7 @@
 module t
 type P { v: Byte }
 pub fn f(p: P) -> Int
-  ensures result >= 0
+  ensures result == 1
   cost O(1)
 {
   return 1

@@ -18,8 +18,8 @@ of the mutated function fails.
 - **Budget.** At most 50 mutants per function (deterministic sample by seed when more exist), 200 cases
   per mutant by default (`--cases`), the same step and memory budgets as `aval test`.
 - **Killed.** A mutant is killed when its self-test reports any `T` diagnostic. A mutant that exceeds the
-  step budget counts as killed (it differs observably). Equivalent mutants cannot be detected; the score
-  is reported raw, and the threshold accounts for them.
+  step budget counts as killed (it differs observably). Mutants with no observable difference are left
+  out of the score (see "Decisions after review").
 - **Score and threshold.** `score = killed / total`; `W100` when `score < 0.8`; a function with no
   evaluable mutant gets no warning. Fields: `score`, `killed`, `total`, `survivors` (up to 5: `op`, `at`, `mutant`
   as source text).
@@ -36,8 +36,8 @@ of the mutated function fails.
 ## Risks
 
 - Run time grows with mutants x cases; the budget caps it and `--cases` lowers it.
-- Equivalent mutants lower scores of strong specs; the threshold (0.8) and the survivor list let a human
-  judge. The threshold will be revisited with data from the E2 protocol.
+- Leaving out mutants that agree with the reference on every tested input hides differences that the
+  generator never reaches; `equivalent` reports how many were left out. The threshold will be revisited with data from the E2 protocol.
 
 ## Decisions after the test author's questions
 
@@ -67,3 +67,30 @@ of the mutated function fails.
   is the reference.
 - **Failing self-test.** Any `T` diagnostic (including `T210`) means the body fails its self-test.
 - **Unmeasured lock lines** carry no `weak` token.
+- **Eligible reference.** A reference must itself pass the check it is measured with: the oracle must
+  satisfy the spec clauses on the generated inputs without any `T` diagnostic (faults included), and the
+  body must pass its self-test. An oracle that faults or violates the spec is skipped and the body is
+  tried; if neither is eligible, `W102`. This removes a fault of the reference from the kill count.
+
+## Decisions after review
+
+- **The spec runs on the original program.** Only the call to the reference runs in the mutated program;
+  `requires`, `ensures`, example values and the oracle comparison are evaluated in the unmutated one. A
+  spec that calls its own reference (`ensures result == g(x)` with `oracle g`, or a recursive `ensures`)
+  is therefore measured correctly: `g` is mutated because it is the reference, and the spec still uses
+  the original `g`. Other helpers reachable from the spec are still never mutated.
+- **Equivalent on the tested inputs.** A mutant that returns the reference's result on every example and
+  every generated input says nothing about the spec. It is counted in `equivalent`, not in `total`, and is
+  never a survivor. `total = killed + survivors`; the 50-mutant budget applies before this step. When
+  `total` is 0 there is no `W100`. This replaces "the score is reported raw".
+- **Comparison is by returned value.** Mutants that change only effects are equivalent.
+- **Unmeasured functions never block the lock**, even when they also have a static `W101 no_result`: the
+  warning is printed, the line carries no `weak` token.
+- **Lazy checking.** Candidates are type-checked in a seeded order until 50 are kept, so a large function
+  does not pay for mutants that are never evaluated.
+- **Oracle as reference.** Mutants of the oracle are judged by `ensures` and `examples` alone, so a spec
+  that relies only on its oracle is reported weak. This is intended: an oracle that nothing else
+  constrains is itself unchecked.
+- **Known limits.** A mutant that exhausts the 60M-step total budget before any difference is seen counts
+  as equivalent. A function that is slow on large inputs can take minutes to measure (12 mutants of a
+  fold over 2 million elements: 34 s), and `aval spec lock` pays this per `pub` function.
