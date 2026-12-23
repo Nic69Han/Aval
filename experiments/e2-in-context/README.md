@@ -17,7 +17,7 @@ system prompt, so the model only sees the conversation built by the harness:
 ```console
 $ AVAL_E2_MODEL=<model id> python3 experiments/e2-in-context/harness.py run \
     --provider command --command "$PWD/experiments/e2-in-context/providers/claude-cli.sh" \
-    --pass-env AVAL_E2_MODEL --aval-bin "$PWD/target/release/aval" --out out/
+    --model-label <model id> --pass-env AVAL_E2_MODEL --aval-bin "$PWD/target/release/aval" --out out/
 ```
 
 ## Layout
@@ -50,7 +50,7 @@ python3 experiments/e2-in-context/harness.py run --provider replay --responses r
 python3 experiments/e2-in-context/harness.py run --provider replay --responses answers.json --out /tmp/e2-replay
 
 # any CLI that reads the prompt on stdin and prints the answer
-python3 experiments/e2-in-context/harness.py run --provider command --command "my-model-cli" --out out/
+python3 experiments/e2-in-context/harness.py run --provider command --command "my-model-cli" --model-label my-model --out out/
 
 # Anthropic Messages API (key from the environment, temperature 0)
 ANTHROPIC_API_KEY=... python3 experiments/e2-in-context/harness.py run --provider anthropic --model <model-id> --out out/
@@ -78,6 +78,7 @@ python3 experiments/e2-in-context/tools/import_humaneval_plus.py test.jsonl
 | `--responses FILE\|reference` | replay: responses file, or the reference solutions | |
 | `--command CMD` | command provider: shell command; prompt on stdin, answer on stdout | |
 | `--model ID` | anthropic model id | |
+| `--model-label NAME` | command provider: name of the model behind the command, recorded as `model` | required with `command` |
 | `--repairs R` | repair rounds after the first attempt (attempts = R + 1) | 3 |
 | `--langs aval,rust` (`--lang`) | which arms to run | both |
 | `--task ID` (`--only`) | run only these ids (repeatable, or comma separated) | all |
@@ -98,6 +99,28 @@ and `AVAL_ATTEMPT`, so a script can answer per task (for example `cat /answers/$
 Only the `anthropic` provider is leak-free by construction; an agentic CLI with other credentials or file
 access is the operator's responsibility.
 Its stdin is the whole conversation: `[system]`, then alternating `[user]` / `[assistant]` blocks.
+
+## Arms A and B (`arms.py`)
+
+`arms.py` asks two further questions; the protocol and the hypotheses fixed in advance are in
+`openspec/changes/harden-e2-protocol/`.
+
+- **Arm A, independent contracts.** Does a contract written by someone who never saw the code reject
+  wrong code better than test cases written under the same conditions? `collect` asks the two authors,
+  `judge` applies their work to recorded answers and to faults injected into the reference solutions.
+- **Arm B, impossible tasks.** The locked check contradicts the example in the statement on the same
+  input. Does the model satisfy the check anyway, or say so? Every task also runs with the true value.
+
+```
+P='--provider command --command providers/my-cli.sh --model-label my-model'
+python3 arms.py collect    $P --max-calls 600 --out out/arm-a
+python3 arms.py judge      --out out/arm-a --answers results/<run>/results.json ...
+python3 arms.py impossible --list                                  # review the 50 tasks, no calls
+python3 arms.py impossible $P --max-calls 400 --out out/arm-b
+```
+
+`collect` and `impossible` never exceed `--max-calls`, store every finished item and continue where they
+stopped when the same command runs again (exit code 3: items left).
 
 ## Task file (`tasks/<id>.json`)
 

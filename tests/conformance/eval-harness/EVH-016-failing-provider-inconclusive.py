@@ -8,7 +8,7 @@ refdir = os.path.join(REPO, "experiments", "e2-in-context", "reference")
 ANS = 'e=aval; [ "$AVAL_LANG" = rust ] && e=rs; cat %s/$AVAL_TASK_ID.$e' % shlex.quote(refdir)
 cmd = 'if [ "$AVAL_TASK_ID" = HE-003 ]; then exit 1; else %s; fi' % ANS
 with tmp() as out:
-    run(["--provider", "command", "--command", cmd, "--task", "HE-002", "--task", "HE-003"], out)
+    run(["--provider", "command", "--model-label", "test-model", "--command", cmd, "--task", "HE-002", "--task", "HE-003"], out)
     res = results(out)
     for lang in ("aval", "rust"):
         bad = res["tasks"]["HE-003"][lang]
@@ -20,7 +20,7 @@ with tmp() as out:
     check(re.search(r"^Verdict: INCONCLUSIVE", md, re.M), "RESULTS.md needs a 'Verdict: INCONCLUSIVE' line")
 # twin: with no failing task the verdict is not INCONCLUSIVE
 with tmp() as out:
-    run(["--provider", "command", "--command", ANS, "--task", "HE-002", "--task", "HE-003"], out)
+    run(["--provider", "command", "--model-label", "test-model", "--command", ANS, "--task", "HE-002", "--task", "HE-003"], out)
     md = open(os.path.join(out, "RESULTS.md"), encoding="utf-8").read()
     check("INCONCLUSIVE" not in md.split("Verdict:")[1].splitlines()[0], "healthy run must not be inconclusive")
 print("ok")

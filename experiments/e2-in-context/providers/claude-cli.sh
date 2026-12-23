@@ -14,4 +14,4 @@ exec claude -p "$@" \
   --strict-mcp-config \
   --setting-sources "" \
   --no-session-persistence \
-  --system-prompt "You are an expert programmer. Follow the instructions in the conversation exactly and answer with the requested code block."
+  --system-prompt "You are an expert programmer. Follow the instructions in the conversation exactly and answer in the requested format."

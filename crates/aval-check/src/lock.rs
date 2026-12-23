@@ -143,7 +143,9 @@ pub fn entries(module: &Module, file: &str) -> Vec<(String, String)> {
     v
 }
 
-fn parse_lock(text: &str) -> Vec<(String, String)> {
+/// `(key, hash, weak)` of every lock line; `weak` is the optional trailing token written by
+/// `aval spec lock --allow-weak`. It does not change how the entry is checked.
+fn parse_lock(text: &str) -> Vec<(String, String, bool)> {
     text.lines()
         .filter_map(|l| {
             let l = l.trim();
@@ -151,7 +153,9 @@ fn parse_lock(text: &str) -> Vec<(String, String)> {
                 return None;
             }
             let mut it = l.split_whitespace();
-            Some((it.next()?.to_string(), it.next()?.to_string()))
+            let key = it.next()?.to_string();
+            let hash = it.next()?.to_string();
+            Some((key, hash, it.next() == Some("weak")))
         })
         .collect()
 }
@@ -165,17 +169,32 @@ fn split_key(key: &str) -> Option<(&str, &str, &str)> {
 
 /// New contents of `aval.lock`: other files' lines are kept, this file's are rewritten.
 pub fn render(existing: Option<&str>, module: &Module, file: &str) -> String {
-    let mut lines: Vec<(String, String)> = existing
+    render_weak(existing, module, file, &BTreeSet::new())
+}
+
+/// `render`, with the lines of the functions named in `weak` ending with the token `weak`.
+pub fn render_weak(
+    existing: Option<&str>,
+    module: &Module,
+    file: &str,
+    weak: &BTreeSet<String>,
+) -> String {
+    let mut lines: Vec<(String, String, bool)> = existing
         .map(parse_lock)
         .unwrap_or_default()
         .into_iter()
-        .filter(|(k, _)| split_key(k).map(|(f, _, _)| f != file).unwrap_or(true))
+        .filter(|(k, _, _)| split_key(k).map(|(f, _, _)| f != file).unwrap_or(true))
         .collect();
-    lines.extend(entries(module, file));
+    lines.extend(entries(module, file).into_iter().map(|(k, h)| {
+        let w = split_key(&k)
+            .map(|(_, _, f)| weak.contains(f))
+            .unwrap_or(false);
+        (k, h, w)
+    }));
     lines.sort();
     let mut out = String::new();
-    for (k, h) in lines {
-        out.push_str(&format!("{} {}\n", k, h));
+    for (k, h, w) in lines {
+        out.push_str(&format!("{} {}{}\n", k, h, if w { " weak" } else { "" }));
     }
     out
 }
@@ -193,8 +212,8 @@ pub fn check(
     let mut out = Vec::new();
     for (it, f) in module.fns() {
         let key = format!("{}:{}.{}", file, module.name, f.name);
-        match locked.iter().find(|(k, _)| *k == key) {
-            Some((_, h)) => {
+        match locked.iter().find(|(k, _, _)| *k == key) {
+            Some((_, h, _)) => {
                 if *h != spec_hash(module, f) {
                     out.push(
                         Diag::new(
@@ -217,7 +236,7 @@ pub fn check(
             }
         }
     }
-    for (k, _) in &locked {
+    for (k, _, _) in &locked {
         let Some((kfile, kmodule, kfn)) = split_key(k) else {
             continue;
         };
@@ -381,5 +400,21 @@ mod tests {
         // the old file still exists: its entries belong to it, not to us
         let d = check(&parse(A).module, &lock, "main2.aval", &|_| true);
         assert!(d.iter().all(|d| d.code == "W901"));
+    }
+
+    #[test]
+    fn weak_token_is_written_kept_and_ignored_by_check() {
+        let m = parse(A).module;
+        let weak: BTreeSet<String> = ["a".to_string()].into_iter().collect();
+        let lock = render_weak(Some("other.aval:o.f sha256:00 weak\n"), &m, "t.aval", &weak);
+        let lines: Vec<&str> = lock.lines().collect();
+        assert_eq!(lines[0], "other.aval:o.f sha256:00 weak");
+        assert!(lines[1].starts_with("t.aval:m.a sha256:") && lines[1].ends_with(" weak"));
+        assert!(!lines[2].ends_with(" weak"));
+        assert!(check(&m, &lock, "t.aval", &|_| true).is_empty());
+        let changed = parse(&A.replace("result > x", "true")).module;
+        assert!(check(&changed, &lock, "t.aval", &|_| true)
+            .iter()
+            .any(|d| d.code == "E900" && d.func.as_deref() == Some("a")));
     }
 }

@@ -2,8 +2,9 @@
 #![forbid(unsafe_code)]
 
 use aval_check::{check_source, lock, Checked};
-use aval_eval::{run_tests, Options};
+use aval_eval::{run_tests, spec_strength, Options, StrengthOptions};
 use aval_syntax::diag::{has_errors, sort_diags, Diag};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -15,7 +16,9 @@ const USAGE: &str = "usage:
   aval check FILE                         lex, parse, resolve, type-check, spec rules, spec lock
   aval test FILE [--cases N] [--seed S] [--max-steps N]
                                           examples, property tests, oracle (runs check first)
-  aval spec lock FILE                     write aval.lock next to FILE (human command)
+  aval spec strength FILE [--cases N] [--seed S]
+                                          mutation score and result probe of each spec
+  aval spec lock FILE [--allow-weak]      write aval.lock next to FILE (human command)
   aval skill print                        print the language reference for agents
   aval --version";
 
@@ -155,33 +158,111 @@ fn cmd_test(args: &[String]) -> ExitCode {
 }
 
 fn cmd_spec(args: &[String]) -> ExitCode {
-    match args {
-        [sub, file] if sub == "lock" => {
-            let src = match read_source(file) {
-                Ok(s) => s,
-                Err(c) => return c,
-            };
-            let c = check_source(&src);
-            if has_errors(&c.diags) {
-                print_diags(&c.diags);
-                return ExitCode::from(1);
-            }
-            let path = lock_path(file);
-            let existing = std::fs::read_to_string(&path).ok();
-            let text = lock::render(existing.as_deref(), &c.module, &file_name(file));
-            if let Err(e) = std::fs::write(&path, text) {
-                eprintln!("aval: cannot write {}: {}", path.display(), e);
-                return ExitCode::from(2);
-            }
-            eprintln!(
-                "aval: wrote {} ({} pub functions)",
-                path.display(),
-                lock::entries(&c.module, &file_name(file)).len()
-            );
-            ExitCode::SUCCESS
-        }
-        _ => usage_error("usage: aval spec lock FILE"),
+    match args.first().map(String::as_str) {
+        Some("lock") => cmd_spec_lock(&args[1..]),
+        Some("strength") => cmd_spec_strength(&args[1..]),
+        _ => usage_error("usage: aval spec lock FILE [--allow-weak] | aval spec strength FILE"),
     }
+}
+
+fn cmd_spec_strength(args: &[String]) -> ExitCode {
+    let mut file: Option<&String> = None;
+    let mut opts = StrengthOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cases" | "--seed" => {
+                let Some(v) = args.get(i + 1).and_then(|v| v.parse::<u64>().ok()) else {
+                    return usage_error(&format!("{} needs a non-negative integer", args[i]));
+                };
+                if args[i] == "--cases" {
+                    opts.cases = v as usize;
+                } else {
+                    opts.seed = v;
+                }
+                i += 2;
+            }
+            a if a.starts_with("--") => return usage_error(&format!("unknown option {}", a)),
+            _ => {
+                if file.is_some() {
+                    return usage_error("spec strength takes exactly one FILE");
+                }
+                file = Some(&args[i]);
+                i += 1;
+            }
+        }
+    }
+    let Some(file) = file else {
+        return usage_error("spec strength needs a FILE");
+    };
+    let src = match read_source(file) {
+        Ok(s) => s,
+        Err(c) => return c,
+    };
+    let c = full_check(file, &src);
+    if has_errors(&c.diags) {
+        print_diags(&c.diags);
+        return ExitCode::from(1);
+    }
+    print_diags(&spec_strength(&src, &opts, &|_, _| true));
+    ExitCode::SUCCESS
+}
+
+fn cmd_spec_lock(args: &[String]) -> ExitCode {
+    let mut allow_weak = false;
+    let mut files: Vec<&String> = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--allow-weak" => allow_weak = true,
+            o if o.starts_with("--") => return usage_error(&format!("unknown option {}", o)),
+            _ => files.push(a),
+        }
+    }
+    let [file] = files[..] else {
+        return usage_error("usage: aval spec lock FILE [--allow-weak]");
+    };
+    let src = match read_source(file) {
+        Ok(s) => s,
+        Err(c) => return c,
+    };
+    let c = check_source(&src);
+    if has_errors(&c.diags) {
+        print_diags(&c.diags);
+        return ExitCode::from(1);
+    }
+    // strength gate: W100/W101 on a measured pub function blocks the lock unless --allow-weak
+    let strength = spec_strength(&src, &StrengthOptions::default(), &|it, _| it.is_pub);
+    print_diags(&strength);
+    let unmeasured: BTreeSet<&String> = strength
+        .iter()
+        .filter(|d| d.code == "W102")
+        .filter_map(|d| d.func.as_ref())
+        .collect();
+    let weak: BTreeSet<String> = strength
+        .iter()
+        .filter(|d| d.code == "W100" || d.code == "W101")
+        .filter_map(|d| d.func.clone())
+        .filter(|f| !unmeasured.contains(f))
+        .collect();
+    if !weak.is_empty() && !allow_weak {
+        eprintln!(
+            "aval: weak spec, aval.lock not written (strengthen the spec, or pass --allow-weak)"
+        );
+        return ExitCode::from(1);
+    }
+    let path = lock_path(file);
+    let existing = std::fs::read_to_string(&path).ok();
+    let text = lock::render_weak(existing.as_deref(), &c.module, &file_name(file), &weak);
+    if let Err(e) = std::fs::write(&path, text) {
+        eprintln!("aval: cannot write {}: {}", path.display(), e);
+        return ExitCode::from(2);
+    }
+    eprintln!(
+        "aval: wrote {} ({} pub functions)",
+        path.display(),
+        lock::entries(&c.module, &file_name(file)).len()
+    );
+    ExitCode::SUCCESS
 }
 
 fn run() -> ExitCode {

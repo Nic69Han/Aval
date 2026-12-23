@@ -12,6 +12,6 @@ with tmp() as out:
     check(got == want, "skill_sha256 %r != %r" % (got, want))
 # the system prompt is exactly the skill text
 with tmp() as out, tmp() as rec:
-    run(["--provider", "command", "--command", recorder_cmd(rec, "recorder_answers_e301"), "--task", "HE-003", "--langs", "aval"], out)
+    run(["--provider", "command", "--model-label", "test-model", "--command", recorder_cmd(rec, "recorder_answers_e301"), "--task", "HE-003", "--langs", "aval"], out)
     check(skill.decode("utf-8") in prompts(rec)[0], "the prompt must contain the exact output of `aval skill print`")
 print("ok")

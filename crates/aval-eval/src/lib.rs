@@ -4,11 +4,13 @@
 mod gen;
 mod interp;
 mod runner;
+mod strength;
 mod value;
 
 pub use gen::Rng;
 pub use interp::{interp_cmp, Interp};
-pub use runner::{run_tests, Options};
+pub use runner::{run_fn_test, run_tests, Options};
+pub use strength::{spec_strength, StrengthOptions, MAX_MUTANTS, THRESHOLD};
 pub use value::{approx, approx_eq, Value};
 
 #[cfg(test)]
