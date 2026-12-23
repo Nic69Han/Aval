@@ -15,8 +15,8 @@ strong a spec is, what the agent can change, and what it can see.
 
 - Spec strength: mutation score (`W100`) and a result probe (`W101`) before a spec is locked
 - Hidden acceptance checks and an escalation command for specs that look contradictory
-- A publishable E2 protocol: repeated runs, paired tests, several models, a spec-writing arm and an
-  impossible-task arm that measures cheating and escalation
+- A publishable E2 protocol: paired tests, contracts written by an independent author compared
+  with independent test cases, and an impossible-task arm that measures cheating and escalation
 
 ## Next
 

@@ -16,7 +16,7 @@ with tmp() as out:
     check(a["attempts"][1]["outcome"] == "solved", "attempt 2 must be solved")
 # the diagnostics go back verbatim
 with tmp() as out, tmp() as rec:
-    run(["--provider", "command", "--command", recorder_cmd(rec, "recorder_answers_e301"), "--task", "HE-003", "--langs", "aval"], out)
+    run(["--provider", "command", "--model-label", "test-model", "--command", recorder_cmd(rec, "recorder_answers_e301"), "--task", "HE-003", "--langs", "aval"], out)
     ps = prompts(rec)
     check(len(ps) == 2, "expected 2 prompts")
     line = re.compile(r'\{"code":"E301","at":\[\d+,\d+\]')   # the reference only shows "at":[line,col]

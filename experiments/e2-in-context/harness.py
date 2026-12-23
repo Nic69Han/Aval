@@ -1202,6 +1202,22 @@ def metrics_for(results, lang):
     }
 
 
+def binomial_tail(k, n):
+    """P(X >= k) for X ~ Binomial(n, 1/2), exact."""
+    return float(Fraction(sum(math.comb(n, i) for i in range(k, n + 1)), 2 ** n))
+
+
+def mcnemar(results, langs):
+    """Exact two-sided McNemar test on first attempts: b = Rust only, c = Aval only."""
+    if "aval" not in langs or "rust" not in langs:
+        return None
+    rs = [r for r in results if all(r.get(l, {}).get("outcome", "provider_error") != "provider_error"
+                                    for l in LANGS)]
+    b = sum(1 for r in rs if r["rust"]["pass_at_1"] and not r["aval"]["pass_at_1"])
+    c = sum(1 for r in rs if r["aval"]["pass_at_1"] and not r["rust"]["pass_at_1"])
+    return {"b": b, "c": c, "p": min(1.0, 2 * binomial_tail(max(b, c), b + c)), "tasks": len(rs)}
+
+
 def verdict(results, langs):
     if "aval" not in langs or "rust" not in langs:
         return None
@@ -1349,6 +1365,11 @@ def render_markdown(doc):
             lines.append("- Aval \u2212 Rust 95%% CI: [%s, %s] (point estimate %s)" % (
                 fmt(d["low"], 4), fmt(d["high"], 4), fmt(d["point"], 4)))
         lines.append("")
+    mc = doc.get("mcnemar")
+    if mc:
+        lines.append("McNemar on pass@1: b = %d (Rust only), c = %d (Aval only), exact two-sided p = %.4g" % (
+            mc["b"], mc["c"], mc["p"]))
+        lines.append("")
     lines += ["## Per task", "",
               "| Task | " + " | ".join("%s (solved at / attempts)" % l.capitalize() for l in langs) + " |",
               "| --- |" + " --- |" * len(langs)]
@@ -1396,6 +1417,8 @@ def cmd_run(args):
             raise HarnessError("--provider replay needs --responses FILE|reference")
         provider = ReplayProvider(args.responses, tasks)
     elif args.provider == "command":
+        if not args.model_label:
+            raise HarnessError("--provider command needs --model-label (recorded as `model`)")
         pass_env = []
         for o in args.pass_env or []:
             pass_env += [x for x in o.split(",") if x]
@@ -1411,7 +1434,7 @@ def cmd_run(args):
             "schema": 1,
             "generated_at": generated,
             "provider": provider.name,
-            "model": args.model if args.provider == "anthropic" else None,
+            "model": {"anthropic": args.model, "command": args.model_label}.get(args.provider),
             "skill_sha256": skill_sha,
             "repairs": args.repairs,
             "languages": langs,
@@ -1421,6 +1444,7 @@ def cmd_run(args):
             "metrics": {l: metrics_for(results, l) for l in langs},
             "verdict": verdict(results, langs),
             "confidence": bootstrap(results, langs),
+            "mcnemar": mcnemar(results, langs),
             "tasks": {r["id"]: {l: r[l] for l in langs} for r in results},
         }
         os.makedirs(args.out, exist_ok=True)
@@ -1478,6 +1502,7 @@ def main(argv=None):
     r.add_argument("--pass-env", action="append", metavar="NAME",
                    help="command provider: also pass this environment variable (repeatable or comma separated)")
     r.add_argument("--model", help="anthropic: model id")
+    r.add_argument("--model-label", help="command: name of the model behind the command (required, recorded)")
     r.add_argument("--max-tokens", type=int, default=4096)
     r.add_argument("--repairs", type=int, default=3, help="repair rounds after the first attempt (default 3)")
     r.add_argument("--out", default=HERE, help="directory for results.json and RESULTS.md (default: this directory)")

@@ -32,7 +32,7 @@ with tmp() as out:
         scan(a["prompt"], "recorded prompt of attempt %d" % a["attempt"])
 # 2. command provider: the real conversation sent on stdin
 with tmp() as out, tmp() as rec:
-    run(["--provider", "command", "--command", recorder_cmd(rec, "recorder_answers"), "--task", "HE-025", "--langs", "aval"], out)
+    run(["--provider", "command", "--model-label", "test-model", "--command", recorder_cmd(rec, "recorder_answers"), "--task", "HE-025", "--langs", "aval"], out)
     ps = prompts(rec)
     check(len(ps) == 2, "expected 2 prompts, got %d" % len(ps))
     check(task["statement"] in ps[0], "the first prompt must contain the statement (capture sanity)")
